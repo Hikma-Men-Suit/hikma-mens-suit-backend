@@ -68,7 +68,7 @@ if (bot) {
       const issued = parseInt(payload.slice(4).split('-')[0] ?? '', 36);
       if (!u || u.role === 'CUSTOMER' || !(Date.now() - issued < 15 * 60_000)) return void (await ctx.reply('This link has expired. Open the admin and tap “Connect Telegram” again.'));
       await prisma.user.updateMany({ where: { staffTelegramId: BigInt(ctx.from.id) }, data: { staffTelegramId: null, staffTopicId: null } });
-      await prisma.user.update({ where: { id: u.id }, data: { staffTelegramId: BigInt(ctx.from.id), staffLinkCode: null, staffTopicId: null } });
+      await prisma.user.update({ where: { id: u.id }, data: { staffTelegramId: BigInt(ctx.from.id), staffTopicId: null } });
       if (u.role === 'OWNER') {
         const { ensureOwnerTopic } = await import('./ownerChat');
         await ensureOwnerTopic({ id: u.id, staffTelegramId: BigInt(ctx.from.id), staffTopicId: null });
