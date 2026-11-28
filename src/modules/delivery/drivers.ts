@@ -21,7 +21,7 @@ import { saveImage } from '../../lib/storage';
 import { bot, shopUrl, telegramDownload } from '../telegram/bot';
 import { birr, escapeHtml } from '../telegram/media';
 import { logActivity } from '../admin/activity';
-import { cancelDispatch, dispatch, dispatchState, driverBoard, handover } from './dispatch';
+import { cancelDispatch, dispatch, dispatchState, driverBoard, handover, isOrderCustomerDriver } from './dispatch';
 import { BTN_OFFLINE, LIVE_HOWTO, BTN_ONLINE, DRIVER_BUTTONS, driverKeyboard, driverSend, ensureDriverTopic } from './driverChat';
 
 const MAX_TRIES = 5;
@@ -121,10 +121,16 @@ driversRouter.use(requireStaff);
 
 driversRouter.get(
   '/drivers',
-  ah(async (_req, res) => {
-    const [board, cash] = await Promise.all([driverBoard(), cashByDriver()]);
+  ah(async (req, res) => {
+    const orderId = typeof req.query.orderId === 'string' && req.query.orderId ? req.query.orderId : undefined;
+    const [board, cash, order] = await Promise.all([
+      driverBoard(),
+      cashByDriver(),
+      orderId ? prisma.order.findUnique({ where: { id: orderId }, select: { telegramChatId: true, customerPhone: true, user: { select: { telegramId: true } } } }) : null,
+    ]);
+    const rows = order ? board.filter((b) => !isOrderCustomerDriver(order, b.driver)) : board;
     res.json({
-      drivers: board.map(({ driver: d, busy, busyWith, fresh, distanceKm, rating }) => ({
+      drivers: rows.map(({ driver: d, busy, busyWith, fresh, distanceKm, rating }) => ({
         id: d.id,
         name: d.name,
         phone: d.phone,
