@@ -202,7 +202,10 @@ async function notifyStaff(orderNumber: string, orderId: string, ex: ExchangeReq
   await bot.api.sendMessage(
     s.adminChatId,
     [`🔁 <b>Exchange request · ${escapeHtml(orderNumber)}</b>`, '', ...lines, '', `Reason: ${REASONS[ex.reason]}`, ex.note ? `“${escapeHtml(ex.note)}”` : ''].filter(Boolean).join('\n'),
-    { parse_mode: 'HTML', reply_markup: new InlineKeyboard().url('Open order', shopUrl(`/admin/orders/${orderId}`)) },
+    {
+      parse_mode: 'HTML',
+      reply_markup: new InlineKeyboard().url('🔁 Handle exchange', shopUrl('/admin/care?tab=exchanges')).url('📦 View order', shopUrl(`/admin/orders/${orderId}`)),
+    },
   );
 }
 
@@ -261,6 +264,7 @@ adminExchangesRouter.post(
     z.object({
       items: z.array(z.object({ orderItemId: z.string().min(1), variantId: z.string().min(1) })).min(1).max(20),
       deliveryFee: z.number().int().min(0).max(100_000).optional(),
+      pickupAtShop: z.boolean().optional(),
       staffNote: z.string().trim().max(500).optional(),
     }),
   ),
@@ -270,9 +274,9 @@ adminExchangesRouter.post(
     if (ex.replacementOrderId) throw conflict('Replacement delivery is already prepared for this exchange', 'ALREADY');
     if (ex.status === 'declined' || ex.status === 'done') throw conflict('This exchange is already closed', 'CLOSED');
 
-    const body = req.body as { items: { orderItemId: string; variantId: string }[]; deliveryFee?: number; staffNote?: string };
+    const body = req.body as { items: { orderItemId: string; variantId: string }[]; deliveryFee?: number; pickupAtShop?: boolean; staffNote?: string };
     const settings = await prisma.settings.findUniqueOrThrow({ where: { id: 'default' } });
-    const fee = body.deliveryFee ?? computeExchangeFee(settings, ex.order.subtotal, ex.reason);
+    const fee = body.pickupAtShop ? 0 : (body.deliveryFee ?? computeExchangeFee(settings, ex.order.subtotal, ex.reason));
 
     const { replacement, updated } = await prisma.$transaction(async (tx) => {
       const replItems: { variantId: string; productId: string; productName: string; size: string; color: string; imageKey: string | null; quantity: number }[] = [];
@@ -306,8 +310,8 @@ adminExchangesRouter.post(
           customerPhone: ex.order.customerPhone,
           customerPhoneVerified: ex.order.customerPhoneVerified,
           telegramChatId: ex.order.telegramChatId,
-          deliveryOptionId: ex.order.deliveryOptionId === 'pickup' ? 'addis_free' : ex.order.deliveryOptionId,
-          deliveryLabel: 'Exchange delivery',
+          deliveryOptionId: body.pickupAtShop ? 'pickup' : ex.order.deliveryOptionId === 'pickup' ? 'addis_free' : ex.order.deliveryOptionId,
+          deliveryLabel: body.pickupAtShop ? 'Shop pickup (G2)' : 'Exchange delivery',
           city: ex.order.city,
           area: ex.order.area,
           landmark: ex.order.landmark,
