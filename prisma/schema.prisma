@@ -724,12 +724,31 @@ model ExchangeRequest {
   staffNote          String?
   replacementOrderId String?  @unique
   deliveryFee        Int?
-  /// pending | returned_good | returned_damaged | restocked
+  /// pending | returned_good | returned_damaged | not_returned | restocked
   returnStatus       String   @default("pending")
   damagePhotoKey     String?
   damageFee          Int      @default(0)
   damagePaid         Boolean  @default(false)
   damageNote         String?
+  /// none | due | submitted | paid | waived  (damage charge for a damaged / missing return)
+  damageStatus       String    @default("none")
+  /// who set the amount: owner | driver
+  damageSetBy        String?
+  /// how it was paid: cash (trusted driver at the door) or a payment method id (telebirr, cbe…)
+  damagePayMethod    String?
+  damageRef          String?
+  damageSubmittedAt  DateTime?
+  damagePaidAt       DateTime?
+  /// trusted driver who collected the damage cash (driver cash record until the shop marks it received)
+  damageCashDriverId String?
+  damageCashSettledAt DateTime?
+  /// return check: who confirmed (driver id or 'shop') and when
+  returnCheckedBy    String?
+  returnCheckedAt    DateTime?
+  /// sum of (new item price − paid price) the customer pays on the replacement (never negative)
+  priceDifference    Int       @default(0)
+  /// replacement | manual — how the exchange was resolved
+  resolution         String?
   createdAt          DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -779,6 +798,8 @@ model Driver {
   awaitingPhotoOrderId String?
   /// Owner-granted permission to set damage fee at the door using the shop's damage rate
   canPriceDamage  Boolean   @default(false)
+  /// exchange waiting for this driver to type a damage amount (bot)
+  awaitingDamageAmountId String?
   /// Takes jobs only when online (/online, /offline in the bot)
   isOnline        Boolean   @default(false)
   /// Private-chat topic "🛵 Deliveries" (Telegram threaded mode) — keeps driver messages apart from shopping messages

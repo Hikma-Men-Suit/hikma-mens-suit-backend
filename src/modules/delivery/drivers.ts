@@ -17,8 +17,7 @@ import { ah, badRequest, conflict, notFound } from '../../lib/http';
 import { requireStaff } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
 import { normalizeEthiopianPhone } from '../../lib/phone';
-import { saveImage } from '../../lib/storage';
-import { bot, shopUrl, telegramDownload } from '../telegram/bot';
+import { bot } from '../telegram/bot';
 import { birr, escapeHtml } from '../telegram/media';
 import { logActivity } from '../admin/activity';
 import { cancelDispatch, dispatch, dispatchState, driverBoard, handover, isOrderCustomerDriver } from './dispatch';
@@ -77,21 +76,8 @@ async function markDelivered(orderId: string, note: string) {
   await changeStatus(orderId, 'DELIVERED', null, note, { trusted: true }); // driver typed the code / customer confirmed
   await refreshAdminCards(orderId).catch(() => undefined);
   // The shop hears about every confirmed delivery (note says who and how much was collected)
-  const o = await prisma.order.findUnique({ where: { id: orderId }, select: { orderNumber: true, exchangeId: true, driver: true } });
+  const o = await prisma.order.findUnique({ where: { id: orderId }, select: { orderNumber: true } });
   if (o) await alertStaff(`✅ <b>${escapeHtml(o.orderNumber)}</b> delivered — ${escapeHtml(note)}.`);
-  if (o?.exchangeId && o.driver) {
-    await driverSend(
-      o.driver,
-      `🔁 <b>${escapeHtml(o.orderNumber)}</b> — how is the old item the customer returned?`,
-      {
-        parse_mode: 'HTML',
-        reply_markup: new InlineKeyboard()
-          .text('📦 Returned · Good condition', `exr:${o.exchangeId}:good`)
-          .row()
-          .text('⚠️ Returned · Damaged (send photo)', `exr:${o.exchangeId}:damaged`),
-      },
-    );
-  }
   void import('./driverProfile').then((m) => m.askDeliveryRating(orderId)).catch(() => undefined);
 }
 
@@ -110,6 +96,17 @@ export async function cashByDriver() {
     e.amount += r.cashCollected;
     e.orders.push({ orderNumber: r.orderNumber, amount: r.cashCollected, at: r.updatedAt });
     map.set(r.cashDriverId!, e);
+  }
+  // + damage charges a trusted driver collected in cash at an exchange
+  const damage = await prisma.exchangeRequest.findMany({
+    where: { damageStatus: 'paid', damagePayMethod: 'cash', damageCashDriverId: { not: null }, damageCashSettledAt: null, damageFee: { gt: 0 } },
+    select: { damageFee: true, damageCashDriverId: true, damagePaidAt: true, order: { select: { orderNumber: true } } },
+  });
+  for (const d of damage) {
+    const e = map.get(d.damageCashDriverId!) ?? { amount: 0, orders: [] };
+    e.amount += d.damageFee;
+    e.orders.push({ orderNumber: `${d.order.orderNumber} damage`, amount: d.damageFee, at: d.damagePaidAt ?? new Date() });
+    map.set(d.damageCashDriverId!, e);
   }
   return map;
 }
@@ -205,12 +202,19 @@ driversRouter.post(
   ah(async (req, res) => {
     const d = await prisma.driver.findUnique({ where: { id: req.params.id! } });
     if (!d) throw notFound('Driver not found');
-    const open = await prisma.order.findMany({ where: { cashDriverId: d.id, cashSettledAt: null, cashCollected: { gt: 0 } }, select: { id: true, cashCollected: true } });
-    const amount = open.reduce((n, o) => n + o.cashCollected, 0);
-    if (!open.length) return void res.json({ amount: 0 });
-    await prisma.order.updateMany({ where: { id: { in: open.map((o) => o.id) } }, data: { cashSettledAt: new Date() } });
-    void logActivity({ actorId: req.user!.id, actorName: req.user!.fullName, action: 'driver.cash', summary: `Received ${birr(amount)} cash from ${d.name} (${open.length} order${open.length === 1 ? '' : 's'})`, entity: 'driver', entityId: d.id });
-    res.json({ amount, orders: open.length });
+    const [open, damage] = await Promise.all([
+      prisma.order.findMany({ where: { cashDriverId: d.id, cashSettledAt: null, cashCollected: { gt: 0 } }, select: { id: true, cashCollected: true } }),
+      prisma.exchangeRequest.findMany({ where: { damageCashDriverId: d.id, damageCashSettledAt: null, damageStatus: 'paid', damagePayMethod: 'cash' }, select: { id: true, damageFee: true } }),
+    ]);
+    const amount = open.reduce((n, o) => n + o.cashCollected, 0) + damage.reduce((n, x) => n + x.damageFee, 0);
+    if (!open.length && !damage.length) return void res.json({ amount: 0 });
+    const now = new Date();
+    await prisma.$transaction([
+      prisma.order.updateMany({ where: { id: { in: open.map((o) => o.id) } }, data: { cashSettledAt: now } }),
+      prisma.exchangeRequest.updateMany({ where: { id: { in: damage.map((x) => x.id) } }, data: { damageCashSettledAt: now } }),
+    ]);
+    void logActivity({ actorId: req.user!.id, actorName: req.user!.fullName, action: 'driver.cash', summary: `Received ${birr(amount)} cash from ${d.name} (${open.length + damage.length} item${open.length + damage.length === 1 ? '' : 's'})`, entity: 'driver', entityId: d.id });
+    res.json({ amount, orders: open.length + damage.length });
   }),
 );
 
@@ -364,82 +368,5 @@ if (bot) {
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => undefined);
     if (order.driverId) await prisma.driver.updateMany({ where: { id: order.driverId, awaitingOrderId: order.id }, data: { awaitingOrderId: null } });
   });
-
-  // Exchange return condition: driver confirms good vs damaged (asks for a photo)
-  bot.callbackQuery(/^exr:([a-z0-9]+):(good|damaged)$/, async (ctx) => {
-    const [, exchangeId, state] = ctx.match;
-    const driver = ctx.from ? await prisma.driver.findUnique({ where: { telegramId: BigInt(ctx.from.id) } }) : null;
-    const ex = await prisma.exchangeRequest.findUnique({ where: { id: exchangeId }, include: { order: true } });
-    if (!driver || !ex) return void (await ctx.answerCallbackQuery({ text: 'Not found' }));
-    if (state === 'good') {
-      await prisma.exchangeRequest.update({ where: { id: ex.id }, data: { returnStatus: 'returned_good' } });
-      await prisma.orderEvent.create({ data: { orderId: ex.orderId, type: 'exchange_return_good', message: `Old item collected in good condition by ${driver.name}` } });
-      await ctx.answerCallbackQuery({ text: '✅ Recorded' });
-      await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => undefined);
-      await driverSend(driver, `✅ Recorded — bring the returned item for <b>${escapeHtml(ex.order.orderNumber)}</b> back to the shop.`, { parse_mode: 'HTML' });
-      const s = await prisma.settings.findUnique({ where: { id: 'default' } });
-      if (s?.adminChatId) {
-        await bot?.api
-          .sendMessage(s.adminChatId, `📦 <b>Exchange return · ${escapeHtml(ex.order.orderNumber)}</b>\nCollected in good condition by ${escapeHtml(driver.name)}.`, {
-            parse_mode: 'HTML',
-            reply_markup: new InlineKeyboard().url('Restock in Care', shopUrl('/admin/care?tab=exchanges')),
-          })
-          .catch(() => undefined);
-      }
-      return;
-    }
-    await prisma.driver.update({ where: { id: driver.id }, data: { awaitingPhotoOrderId: ex.id } });
-    await ctx.answerCallbackQuery({ text: 'Send 1 photo of the damage' });
-    await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => undefined);
-    await driverSend(driver, `📸 Send 1 clear photo of the damage on the returned item for <b>${escapeHtml(ex.order.orderNumber)}</b>:`, {
-      parse_mode: 'HTML',
-      reply_markup: { force_reply: true, input_field_placeholder: 'Send damage photo' },
-    });
-  });
-
-  bot.on('message:photo', async (ctx, next) => {
-    if (ctx.chat.type !== 'private' || !ctx.from) return next();
-    const driver = await prisma.driver.findUnique({ where: { telegramId: BigInt(ctx.from.id) } });
-    if (!driver?.awaitingPhotoOrderId) return next();
-    const ex = await prisma.exchangeRequest.findUnique({ where: { id: driver.awaitingPhotoOrderId }, include: { order: true } });
-    await prisma.driver.update({ where: { id: driver.id }, data: { awaitingPhotoOrderId: null } });
-    if (!ex) return next();
-    const largest = ctx.message.photo[ctx.message.photo.length - 1];
-    if (!largest) return;
-    try {
-      const buf = await telegramDownload(largest.file_id);
-      const saved = await saveImage(buf, 'proofs');
-      const settings = await prisma.settings.findUnique({ where: { id: 'default' } });
-      let fee = 0;
-      if (driver.canPriceDamage && settings && settings.damageFeeValue > 0) {
-        fee = settings.damageFeeType === 'percent' ? Math.round((ex.order.subtotal * settings.damageFeeValue) / 100) : settings.damageFeeValue;
-      }
-      await prisma.exchangeRequest.update({
-        where: { id: ex.id },
-        data: { returnStatus: 'returned_damaged', damagePhotoKey: saved.key, ...(fee > 0 ? { damageFee: fee } : {}) },
-      });
-      await prisma.orderEvent.create({
-        data: { orderId: ex.orderId, type: 'exchange_return_damaged', message: `Returned item marked damaged by ${driver.name}${fee > 0 ? ` (rate: ${birr(fee)})` : ''}` },
-      });
-      await driverSend(
-        driver,
-        fee > 0
-          ? `✅ Damage photo sent to the shop.\nSuggested damage fee: <b>${birr(fee)}</b> — collect cash or ask the customer to pay via Telebirr.`
-          : `✅ Damage photo sent to the owner for <b>${escapeHtml(ex.order.orderNumber)}</b>. The owner will set the fee.`,
-        { parse_mode: 'HTML', reply_markup: driverKeyboard() },
-      );
-      if (settings?.adminChatId) {
-        await bot?.api
-          .sendPhoto(settings.adminChatId, largest.file_id, {
-            caption: `⚠️ <b>Damaged exchange return · ${escapeHtml(ex.order.orderNumber)}</b>\nDriver: ${escapeHtml(driver.name)}${fee > 0 ? `\nSuggested fee: ${birr(fee)}` : ''}`,
-            parse_mode: 'HTML',
-            reply_markup: new InlineKeyboard().url('Set damage fee', shopUrl('/admin/care?tab=exchanges')),
-          })
-          .catch(() => undefined);
-      }
-    } catch (err) {
-      logger.warn({ err: (err as Error).message }, 'damage photo save failed');
-      await driverSend(driver, '⚠️ Could not save the photo — please try sending it again.');
-    }
-  });
+  // (exchange returns + damage: delivery/exchangeReturn.ts)
 }

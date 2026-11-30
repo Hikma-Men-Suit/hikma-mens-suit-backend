@@ -24,7 +24,7 @@ insightsRouter.get(
         where: { status: 'ACTIVE' },
         include: { category: { select: { slug: true, nameEn: true, sizes: true } }, variants: { where: { isActive: true } }, images: { orderBy: { sortOrder: 'asc' }, take: 1 } },
       }),
-      prisma.orderItem.groupBy({ by: ['productId'], where: { order: { createdAt: { gte: since }, status: { not: 'CANCELLED' } } }, _sum: { quantity: true } }),
+      prisma.orderItem.groupBy({ by: ['productId'], where: { order: { createdAt: { gte: since }, status: { not: 'CANCELLED' }, exchangeId: null } }, _sum: { quantity: true } }),
       prisma.orderItem.groupBy({ by: ['variantId'], where: { order: { createdAt: { gte: last30 }, status: { not: 'CANCELLED' } } }, _sum: { quantity: true } }),
       prisma.product.count({ where: { status: { not: 'ARCHIVED' }, OR: [{ nameAm: null }, { nameAm: '' }] } }),
     ]);
@@ -82,7 +82,7 @@ insightsRouter.get(
     // Best-selling sizes per category (period)
     const sizeRows = await prisma.orderItem.groupBy({
       by: ['productId', 'size'],
-      where: { size: { not: '' }, order: { createdAt: { gte: since }, status: { not: 'CANCELLED' } } },
+      where: { size: { not: '' }, order: { createdAt: { gte: since }, status: { not: 'CANCELLED' }, exchangeId: null } },
       _sum: { quantity: true },
     });
     const catOf = new Map(products.map((p) => [p.id, p.category]));

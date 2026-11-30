@@ -160,7 +160,7 @@ adminStoreRouter.get(
     ]);
     const stats = await prisma.order.groupBy({
       by: ['userId'],
-      where: { userId: { in: users.map((u) => u.id) }, status: { not: 'CANCELLED' } },
+      where: { userId: { in: users.map((u) => u.id) }, status: { not: 'CANCELLED' }, exchangeId: null },
       _count: true,
       _sum: { total: true },
       _max: { createdAt: true },
@@ -194,7 +194,7 @@ adminStoreRouter.get(
     const { period } = req.query as unknown as { period: 'week' | 'month' | 'all' };
     const now = new Date();
     const since = period === 'week' ? new Date(now.getTime() - 7 * 86_400_000) : period === 'month' ? new Date(now.getFullYear(), now.getMonth(), 1) : new Date(0);
-    const valid = { status: { not: 'CANCELLED' as const }, userId: { not: null } };
+    const valid = { status: { not: 'CANCELLED' as const }, userId: { not: null }, exchangeId: null };
 
     const [inPeriod, allTime, newCustomers, subscribers] = await Promise.all([
       prisma.order.groupBy({ by: ['userId'], where: { ...valid, createdAt: { gte: since } }, _count: true, _sum: { total: true }, _max: { createdAt: true } }),
@@ -400,7 +400,11 @@ adminStoreRouter.put(
   requireOwner,
   validate(settingsSchema),
   ah(async (req, res) => {
-    await getSettings();
+    const current = await getSettings();
+    // A percentage fee can't be more than 100 % (checked against the merged result: type and value may come separately)
+    const merged = { ...current, ...req.body } as typeof current;
+    if (merged.exchangeFeeType === 'percent' && merged.exchangeFeeValue > 100) throw badRequest('The exchange fee can be at most 100 %', 'PERCENT');
+    if (merged.damageFeeType === 'percent' && merged.damageFeeValue > 100) throw badRequest('The damage rate can be at most 100 %', 'PERCENT');
     const settings = await prisma.settings.update({ where: { id: 'default' }, data: req.body });
     res.json({ settings: ownerSettings(settings) });
   }),
@@ -507,7 +511,7 @@ adminStoreRouter.get(
     const today = startOfAddisDay();
     const since = new Date(today.getTime() - (days - 1) * 86400_000);
     const prevSince = new Date(since.getTime() - days * 86400_000);
-    const notCancelled = { status: { not: 'CANCELLED' as const } };
+    const notCancelled = { status: { not: 'CANCELLED' as const }, exchangeId: null }; // sales only (no exchange replacements)
     const valid = { createdAt: { gte: since }, ...notCancelled };
 
     const [totals, prev, todayAgg, byDay, top, bySource, pending, lowStock, toPrepare, onTheWay, drafts] = await Promise.all([
@@ -516,7 +520,7 @@ adminStoreRouter.get(
       prisma.order.aggregate({ where: { createdAt: { gte: today }, ...notCancelled }, _sum: { total: true }, _count: true }),
       prisma.$queryRaw<{ day: Date; revenue: bigint; orders: bigint }[]>`
         SELECT date_trunc('day', "createdAt" + interval '3 hours') AS day, SUM("total")::bigint AS revenue, COUNT(*)::bigint AS orders
-        FROM "Order" WHERE "createdAt" >= ${since} AND "status" <> 'CANCELLED'
+        FROM "Order" WHERE "createdAt" >= ${since} AND "status" <> 'CANCELLED' AND "exchangeId" IS NULL
         GROUP BY 1 ORDER BY 1`,
       prisma.orderItem.groupBy({
         by: ['productId', 'productName'],

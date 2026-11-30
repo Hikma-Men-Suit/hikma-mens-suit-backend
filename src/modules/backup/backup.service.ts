@@ -53,6 +53,23 @@ const stamp = (iso: string) => iso.replace(/[:]/g, '-').replace(/\.\d+Z$/, 'Z');
 
 let dbRunning = false;
 
+/**
+ * Sends one backup file into the owner's topic — and if that topic was deleted, forgets it and sends to the
+ * main chat instead. A missing topic must never make a backup fail.
+ */
+async function sendBackupDocument(chat: string, topicId: number | undefined, data: Buffer, filename: string, extra: { caption: string; disable_notification: boolean }) {
+  if (topicId) {
+    try {
+      return await bot!.api.sendDocument(chat, new InputFile(data, filename), { ...extra, message_thread_id: topicId });
+    } catch (err) {
+      if (!/thread|topic/i.test((err as Error).message)) throw err;
+      logger.warn({ err: (err as Error).message }, 'owner topic gone — backup goes to the main chat');
+      await prisma.user.updateMany({ where: { staffTelegramId: BigInt(chat), staffTopicId: topicId }, data: { staffTopicId: null } }).catch(() => undefined);
+    }
+  }
+  return bot!.api.sendDocument(chat, new InputFile(data, filename), extra);
+}
+
 export async function runDbBackup(trigger: 'daily' | 'manual') {
   if (dbRunning) throw conflict('A backup is already running', 'BACKUP_RUNNING');
   const { key, chat } = await prepare();
@@ -77,11 +94,7 @@ export async function runDbBackup(trigger: 'daily' | 'manual') {
       ]
         .filter(Boolean)
         .join('\n');
-      const msg = await bot!.api.sendDocument(chat, new InputFile(part, file), {
-        caption,
-        disable_notification: trigger === 'daily',
-        ...(topicId ? { message_thread_id: topicId } : {}),
-      });
+      const msg = await sendBackupDocument(chat, topicId, part, file, { caption, disable_notification: trigger === 'daily' });
       messages.push(`${chat}:${msg.message_id}:${msg.document?.file_id ?? ''}`);
     }
     return await prisma.backupRun.update({
@@ -154,11 +167,7 @@ export async function runFileBackup(limit = 20, trigger: 'daily' | 'manual' = 'd
         continue;
       }
       const sealed = encrypt(body, ready.key);
-      const msg = await bot!.api.sendDocument(chat, new InputFile(sealed, `${f.path.replace(/\//g, '__')}.hkb`), {
-        caption: `🖼 ${f.path}`,
-        disable_notification: true,
-        ...(topicId ? { message_thread_id: topicId } : {}),
-      });
+      const msg = await sendBackupDocument(chat, topicId, sealed, `${f.path.replace(/\//g, '__')}.hkb`, { caption: `🖼 ${f.path}`, disable_notification: true });
       await prisma.backupFile.create({
         data: { path: f.path, kind: f.kind, size: body.length, sha256: sha256(body), chatId: chat, messageId: msg.message_id, fileId: msg.document!.file_id },
       });

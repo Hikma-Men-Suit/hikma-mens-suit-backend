@@ -18,7 +18,8 @@ const LOW_STOCK = 1; // "last piece" sizes are listed by name
 export async function buildDailyReport(now = new Date()) {
   const dayStart = startOfAddisDay(now);
   const yesterdayStart = new Date(dayStart.getTime() - 86400_000);
-  const valid = { status: { not: 'CANCELLED' as const } };
+  // A sale = not cancelled and not an exchange replacement (those are reported on their own line)
+  const valid = { status: { not: 'CANCELLED' as const }, exchangeId: null };
 
   const [today, yesterday, bySource, top, toCheck, toPrepare, onTheWay, low, waiting, drafts] = await Promise.all([
     prisma.order.aggregate({ where: { createdAt: { gte: dayStart }, ...valid }, _sum: { total: true, costTotal: true }, _count: true }),
@@ -76,6 +77,9 @@ export async function buildDailyReport(now = new Date()) {
     const total = [...cash.values()].reduce((n, c) => n + c.amount, 0);
     todo.push(`💵 ${birr(total)} cash with drivers: ${drivers.map((d) => `${escapeHtml(d.name)} ${birr(cash.get(d.id)!.amount)}`).join(', ')}`);
   }
+  // Exchanges sent today (their re-delivery fees / price differences are real money, but not new sales)
+  const exch = await prisma.order.aggregate({ where: { createdAt: { gte: dayStart }, status: { not: 'CANCELLED' }, exchangeId: { not: null } }, _sum: { total: true }, _count: true });
+  if (exch._count) todo.push(`🔁 ${exch._count} exchange${exch._count === 1 ? '' : 's'} sent${exch._sum.total ? ` · ${birr(exch._sum.total)} in fees` : ''}`);
   if (todo.length) lines.push('', ...todo);
 
   if (low.length) {

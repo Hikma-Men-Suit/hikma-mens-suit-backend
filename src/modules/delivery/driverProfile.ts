@@ -119,6 +119,7 @@ export async function driverProfile(driverId: string) {
       isActive: d.isActive,
       linked: Boolean(d.telegramId),
       isOnline: d.isOnline,
+      canPriceDamage: d.canPriceDamage,
       since: d.createdAt,
       locationAt: d.locationAt,
       mapUrl: d.lat != null && d.lng != null ? `https://maps.google.com/?q=${d.lat},${d.lng}` : null,

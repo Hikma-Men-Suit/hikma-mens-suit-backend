@@ -559,6 +559,11 @@ export async function changeStatus(orderId: string, status: OrderStatus, actorId
     safely(() => onOrderCancelled(orderId), 'credit refund');
   }
   if (delivered) safely(() => onOrderReceived(orderId), 'rewards');
+  // Exchange replacement: received → check the returned item; cancelled → the exchange opens again
+  if (updated.exchangeId) {
+    if (delivered) safely(() => import('../delivery/exchangeReturn').then((m) => m.onReplacementReceived(orderId, status as 'DELIVERED' | 'PICKED_UP')), 'exchange return check');
+    if (status === 'CANCELLED') safely(() => import('../after/exchanges').then((m) => m.onReplacementCancelled(orderId)), 'exchange reopen');
+  }
   return updated;
 }
 

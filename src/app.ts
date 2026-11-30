@@ -34,6 +34,7 @@ import { staffInvitesRouter } from './modules/admin/staffInvites';
 import { identityRouter } from './modules/identity/identity.routes';
 import './modules/delivery/driverProfile'; // registers the ⭐ rating buttons
 import './modules/telegram/contactShare'; // verified phone numbers (Share my contact)
+import './modules/delivery/exchangeReturn'; // exchange returns at the door: driver buttons, damage photo / amount / cash
 import { insightsRouter } from './modules/admin/insights';
 
 installBigIntJson();

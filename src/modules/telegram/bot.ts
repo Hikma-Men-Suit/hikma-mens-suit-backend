@@ -67,8 +67,15 @@ if (bot) {
       const u = await prisma.user.findUnique({ where: { staffLinkCode: payload.slice(4) } });
       const issued = parseInt(payload.slice(4).split('-')[0] ?? '', 36);
       if (!u || u.role === 'CUSTOMER' || !(Date.now() - issued < 15 * 60_000)) return void (await ctx.reply('This link has expired. Open the admin and tap “Connect Telegram” again.'));
-      await prisma.user.updateMany({ where: { staffTelegramId: BigInt(ctx.from.id) }, data: { staffTelegramId: null, staffTopicId: null } });
-      await prisma.user.update({ where: { id: u.id }, data: { staffTelegramId: BigInt(ctx.from.id), staffTopicId: null } });
+      // Single use: the link is consumed by the first Telegram that opens it. A leaked or forwarded link
+      // must never let another account replace the owner's (it receives reset codes and backups).
+      // Opened in the wrong account? The admin's "Change account" makes a fresh link.
+      await prisma.user.updateMany({ where: { staffTelegramId: BigInt(ctx.from.id), id: { not: u.id } }, data: { staffTelegramId: null, staffTopicId: null } });
+      const claimed = await prisma.user.updateMany({
+        where: { id: u.id, staffLinkCode: payload.slice(4) },
+        data: { staffTelegramId: BigInt(ctx.from.id), staffTopicId: null, staffLinkCode: null },
+      });
+      if (!claimed.count) return void (await ctx.reply('This link was already used. Open the admin and tap “Connect Telegram” again.'));
       if (u.role === 'OWNER') {
         const { ensureOwnerTopic } = await import('./ownerChat');
         await ensureOwnerTopic({ id: u.id, staffTelegramId: BigInt(ctx.from.id), staffTopicId: null });
